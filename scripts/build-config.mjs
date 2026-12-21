@@ -28,6 +28,7 @@ function parseRootPackage(packageSpec) {
 }
 
 function normalizeOptions({
+  packageSpecs,
   packageSpec,
   alpineVersion = "v3.25",
   architecture = "aarch64",
@@ -35,8 +36,10 @@ function normalizeOptions({
   repositories = ["main", "community"],
   preinstalledPackages = ["musl"],
 }) {
-  if (typeof packageSpec !== "string") {
-    throw new Error("A root --package is required.");
+  const requestedPackages =
+    packageSpecs ?? (typeof packageSpec === "string" ? [packageSpec] : []);
+  if (!Array.isArray(requestedPackages) || requestedPackages.length === 0) {
+    throw new Error("At least one root --package is required.");
   }
   if (!/^v\d+\.\d+$/.test(alpineVersion)) {
     throw new Error("alpineVersion must be a version such as v3.25");
@@ -76,8 +79,13 @@ function normalizeOptions({
     throw new Error("preinstalledPackages must contain package names");
   }
 
+  const roots = requestedPackages.map(parseRootPackage);
+  if (new Set(roots.map(({ name }) => name)).size !== roots.length) {
+    throw new Error("Root packages must not contain duplicate package names");
+  }
+
   return {
-    root: parseRootPackage(packageSpec),
+    roots,
     alpineVersion,
     architecture,
     baseUrl: parsedBaseUrl.toString().replace(/\/+$/, ""),
@@ -95,6 +103,7 @@ async function fetchBytes(fetchImpl, url) {
 }
 
 export async function buildAssetsConfig({
+  packageSpecs,
   packageSpec,
   alpineVersion,
   architecture,
@@ -104,6 +113,7 @@ export async function buildAssetsConfig({
   fetchImpl = globalThis.fetch,
 }) {
   const options = normalizeOptions({
+    packageSpecs,
     packageSpec,
     alpineVersion,
     architecture,
@@ -127,21 +137,24 @@ export async function buildAssetsConfig({
     });
   }
 
-  const requestedRoot = options.root.version
-    ? `${options.root.name}=${options.root.version}`
-    : options.root.name;
+  const requestedRoots = options.roots.map(({ name, version }) =>
+    version ? `${name}=${version}` : name,
+  );
   const closure = resolvePackageClosure({
     architecture: options.architecture,
     indexes,
     preinstalledPackages: options.preinstalledPackages,
-    roots: [requestedRoot],
+    roots: requestedRoots,
   });
-  const rootRecord = closure.find(({ name }) => name === options.root.name);
-  if (!rootRecord) {
-    throw new Error(
-      `Root package ${options.root.name} was not included in the resolved closure`,
-    );
-  }
+  const rootRecords = options.roots.map((root) => {
+    const record = closure.find(({ name }) => name === root.name);
+    if (!record) {
+      throw new Error(
+        `Root package ${root.name} was not included in the resolved closure`,
+      );
+    }
+    return record;
+  });
 
   const packages = [];
   for (const item of closure) {
@@ -177,7 +190,7 @@ export async function buildAssetsConfig({
     baseUrl: options.baseUrl,
     repositories: repositoryPins,
     preinstalledPackages: options.preinstalledPackages,
-    roots: [`${rootRecord.name}=${rootRecord.version}`],
+    roots: rootRecords.map(({ name, version }) => `${name}=${version}`),
     packages,
   };
 }
@@ -196,7 +209,8 @@ function parseArguments(argv) {
     index += 1;
     switch (argument) {
       case "--package":
-        options.packageSpec = value;
+        options.packageSpecs ??= [];
+        options.packageSpecs.push(value);
         break;
       case "--alpine":
         options.alpineVersion = value;
@@ -225,7 +239,7 @@ function parseArguments(argv) {
 }
 
 function printHelp() {
-  console.log(`Usage: node scripts/build-config.mjs --package <name[=version]> [options]
+  console.log(`Usage: node scripts/build-config.mjs --package <name[=version]> [--package <name[=version]> ...] [options]
 
 Options:
   --alpine <vX.Y>                 Alpine release (default: v3.25)
@@ -255,7 +269,7 @@ async function main() {
   await mkdir(dirname(outputPath), { recursive: true });
   await writeFile(outputPath, `${JSON.stringify(config, null, 2)}\n`);
   console.log(
-    `Wrote ${config.packages.length} package pins for ${config.roots[0]} to ${outputPath}`,
+    `Wrote ${config.packages.length} package pins for ${config.roots.join(", ")} to ${outputPath}`,
   );
 }
 

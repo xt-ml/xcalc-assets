@@ -55,14 +55,15 @@ function apkRecord({
   provides = "",
 }) {
   const payload = Buffer.from(`${name}:${version}`);
-  return [
+  const record = [
     `C:${q1(payload)}`,
     `P:${name}`,
     `V:${version}`,
     "A:aarch64",
     `D:${dependencies}`,
     `p:${provides}`,
-  ].join("\n");
+  ];
+  return record.join("\n");
 }
 
 test("extracts APKINDEX from a concatenated gzip/tar repository index", () => {
@@ -119,6 +120,67 @@ test("parses package records and resolves the pinned aarch64 dependency closure"
   );
 });
 
+test("selects virtual providers by APKINDEX priority and then version", () => {
+  const withPriority = (record, priority) => `${record}\nk:${priority}`;
+  const main = parseApkIndex(
+    [
+      withPriority(
+        apkRecord({
+          name: "low-priority-sh",
+          version: "2.0-r0",
+          provides: "/bin/sh=2.0-r0",
+        }),
+        1,
+      ),
+      withPriority(
+        apkRecord({
+          name: "preferred-sh",
+          version: "1.0-r0",
+          provides: "/bin/sh=1.0-r0",
+        }),
+        100,
+      ),
+      withPriority(
+        apkRecord({
+          name: "older-awk",
+          version: "1.0-r0",
+          provides: "/bin/awk=1.0-r0",
+        }),
+        50,
+      ),
+      withPriority(
+        apkRecord({
+          name: "newer-awk",
+          version: "2.0-r0",
+          provides: "/bin/awk=2.0-r0",
+        }),
+        50,
+      ),
+    ].join("\n\n"),
+    "main",
+  );
+  const community = parseApkIndex(
+    [
+      apkRecord({ name: "sh-client", dependencies: "/bin/sh" }),
+      apkRecord({ name: "awk-client", dependencies: "/bin/awk" }),
+    ].join("\n\n"),
+    "community",
+  );
+  const closure = resolvePackageClosure({
+    architecture: "aarch64",
+    indexes: [
+      { repository: "main", records: main },
+      { repository: "community", records: community },
+    ],
+    roots: ["sh-client", "awk-client"],
+  });
+
+  assert.deepEqual(
+    closure.map(({ name }) => name),
+    ["awk-client", "newer-awk", "preferred-sh", "sh-client"],
+  );
+});
+
 test("builds exact config pins for a selected package and its resolved closure", async () => {
   const libfooBytes = Buffer.from("pinned libfoo apk");
   const xcalcBytes = Buffer.from("pinned xcalc apk");
@@ -161,7 +223,7 @@ test("builds exact config pins for a selected package and its resolved closure",
   };
 
   const config = await buildAssetsConfig({
-    packageSpec: "xcalc",
+    packageSpecs: ["xcalc", "libfoo=1.2-r0"],
     baseUrl: "https://mirror.test/alpine/",
     fetchImpl,
   });
@@ -170,7 +232,7 @@ test("builds exact config pins for a selected package and its resolved closure",
   assert.equal(config.architecture, "aarch64");
   assert.equal(config.baseUrl, "https://mirror.test/alpine");
   assert.deepEqual(config.preinstalledPackages, ["musl"]);
-  assert.deepEqual(config.roots, ["xcalc=1.3.1-r0"]);
+  assert.deepEqual(config.roots, ["xcalc=1.3.1-r0", "libfoo=1.2-r0"]);
   assert.deepEqual(config.repositories, {
     main: {
       indexSha256: createHash("sha256").update(mainIndex).digest("hex"),
@@ -218,31 +280,25 @@ test("builds exact config pins for a selected package and its resolved closure",
 
 test("rejects ambiguous virtual providers instead of silently choosing one", () => {
   const main = parseApkIndex(
-    apkRecord({
-      name: "provider-a",
-      provides: "so:libshared.so.1=1.0-r0",
-    }),
-    "main",
-  );
-  const community = parseApkIndex(
     [
+      apkRecord({
+        name: "provider-a",
+        provides: "so:libshared.so.1=1.0-r0",
+      }),
       apkRecord({
         name: "provider-b",
         provides: "so:libshared.so.1=1.0-r0",
       }),
       apkRecord({ name: "xcalc", dependencies: "so:libshared.so.1" }),
     ].join("\n\n"),
-    "community",
+    "main",
   );
 
   assert.throws(
     () =>
       resolvePackageClosure({
         architecture: "aarch64",
-        indexes: [
-          { repository: "main", records: main },
-          { repository: "community", records: community },
-        ],
+        indexes: [{ repository: "main", records: main }],
         roots: ["xcalc"],
       }),
     /Ambiguous provider/,
