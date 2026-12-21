@@ -8,7 +8,7 @@
       "indexSha256": "02f8296494f64deb7c8db5ff405caf21ed00caaffd368bf3dd4ac88749b1bd0a"
     },
     "community": {
-      "indexSha256": "12a342e343a00311c6a9a0e2e35475bcfda6f28d2fdf4d064c7cf0fec8495ab6"
+      "indexSha256": "bf6cbf3cd6e1412c1a945af81be7fbf668ef7f7da65b956b64579578fd40e6ee"
     }
   },
   "preinstalledPackages": ["musl"],
